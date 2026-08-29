@@ -7,11 +7,14 @@ services:
       dockerfile: Dockerfile.dev
     ports:
       - "8000:8000"
+    environment:
+      - JWT_SECRET=${JWT_SECRET}
     volumes:
       # Добавили volume для live-reload API Gateway
       - ../padel-api-gateway:/app
     depends_on:
-      - core-api
+      core-api:
+        condition: service_healthy
   # Наш Core Service
   core-api:
     build:
@@ -26,9 +29,38 @@ services:
       - DB_HOST=postgres-db
       - KAFKA_BROKER=kafka:9092
       - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
       postgres-db:
-        condition: service_healthy # Ждем, пока Postgres не будет готов принимать запросы
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://localhost:8080/health" ] # (или ваш эндпоинт)
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  # AI-воркер: потребляет события из Kafka, нарезает видео на клипы
+  ai-worker:
+    build:
+      context: ../padel-ai-worker
+      dockerfile: Dockerfile
+    environment:
+      - KAFKA_BROKER=kafka:9092
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin123
+      - MINIO_BUCKET=padel-video-bucket
+      - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
+    volumes:
+      - ../padel-ai-worker:/app
+    depends_on:
+      core-api:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      kafka:
+        condition: service_started
 
   # База данных PostgreSQL
   postgres-db:
