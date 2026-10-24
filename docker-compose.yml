@@ -52,6 +52,16 @@ services:
       - MINIO_SECRET_KEY=minioadmin123
       - MINIO_BUCKET=padel-video-bucket
       - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - ../padel-ai-worker:/app
     depends_on:
