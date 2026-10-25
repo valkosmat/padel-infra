@@ -54,6 +54,15 @@ services:
       - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - USE_ML_SEGMENTATION=true
+      - ML_PLAYER_MODEL=yolov8n.pt
+      - ML_IMGSZ=640
+      - ML_CONF=0.25
+      - ML_DEVICE=cuda
+      - PRE_ROLL_SECONDS=0.5
+      - POST_ROLL_SECONDS=0.5
+      - MIN_CLIP_SECONDS=5
+      - MAX_CLIP_SECONDS=90
     runtime: nvidia
     deploy:
       resources:
