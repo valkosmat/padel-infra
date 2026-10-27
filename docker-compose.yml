@@ -109,6 +109,8 @@ services:
     environment:
       - MINIO_ROOT_USER=minioadmin      # Аналог AWS_ACCESS_KEY_ID
       - MINIO_ROOT_PASSWORD=minioadmin123 # Аналог AWS_SECRET_ACCESS_KEY
+      # CORS для прямого воспроизведения/захвата кадров из браузера (canvas)
+      - MINIO_API_CORS_ALLOW_ORIGIN=http://localhost:5173,http://127.0.0.1:5173
     volumes:
       - minio_data:/data # Чтобы файлы не пропадали при перезапуске
     command: server /data --console-address ":9001"
