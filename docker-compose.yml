@@ -1,211 +1,182 @@
-version: '3.8'
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
-  api-gateway:
-    build:
-      context: ../padel-api-gateway # Идем на уровень выше и заходим в папку гейтвея
-      dockerfile: Dockerfile.dev
-    ports:
-      - "8000:8000"
-    environment:
-      - JWT_SECRET=${JWT_SECRET}
-    volumes:
-      # Добавили volume для live-reload API Gateway
-      - ../padel-api-gateway:/app
-    depends_on:
-      core-api:
-        condition: service_healthy
-  # Наш Core Service
-  core-api:
-    build:
-      context: ../padel-core-service
-      dockerfile: Dockerfile.dev
-    ports:
-      - "8080:8080"
-    volumes:
-      # Магия Live Reload: пробрасываем текущую папку с кодом (из WSL2) в контейнер
-      - ../padel-core-service:/app
-    environment:
-      - DB_HOST=postgres-db
-      - KAFKA_BROKER=kafka:9092
-      - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
-      - JWT_SECRET=${JWT_SECRET}
-      - MINIO_INTERNAL_ENDPOINT=http://minio:9000
-      - MINIO_PUBLIC_ENDPOINT=http://localhost:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin123
-      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:5173}
-      - EMAIL_MODE=${EMAIL_MODE:-log}
-      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USER=${SMTP_USER:-}
-      - SMTP_PASS=${SMTP_PASS:-}
-      - SMTP_FROM=${SMTP_FROM:-}
-      - SMTP_TLS=${SMTP_TLS:-true}
-      - EMAIL_WORKER_ENABLED=${EMAIL_WORKER_ENABLED:-true}
-      - INVITE_TTL_HOURS=${INVITE_TTL_HOURS:-48}
-      - CONSENT_VERSION=${CONSENT_VERSION:-2026-11-01}
-      - ADMIN_BOOTSTRAP_EMAIL=${ADMIN_BOOTSTRAP_EMAIL:-}
-      - ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD:-}
-      - COACH_DOCS_BUCKET=${COACH_DOCS_BUCKET:-padel-coach-docs}
-      - COACH_DOCS_MAX_FILES=${COACH_DOCS_MAX_FILES:-5}
-      - COACH_DOCS_MAX_BYTES=${COACH_DOCS_MAX_BYTES:-10485760}
-    depends_on:
-      postgres-db:
-        condition: service_healthy
-      minio:
-        condition: service_started
-    healthcheck:
-      test: [ "CMD", "wget", "-qO-", "http://localhost:8080/health" ] # (или ваш эндпоинт)
-      interval: 5s
-      timeout: 5s
-      retries: 5
-      start_period: 40s
-
-  # AI-воркер: потребляет события из Kafka, нарезает видео на клипы
-  ai-worker:
-    build:
-      context: ../padel-ai-worker
-      dockerfile: Dockerfile
-    environment:
-      - KAFKA_BROKER=kafka:9092
-      - MINIO_ENDPOINT=http://minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin123
-      - MINIO_BUCKET=padel-video-bucket
-      - DATABASE_URL=postgres://padel_user:padel_password@postgres-db:5432/padel_db?sslmode=disable
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-      - USE_ML_SEGMENTATION=true
-      - ML_PLAYER_MODEL=yolov8n.pt
-      - ML_IMGSZ=640
-      - ML_CONF=0.25
-      - ML_DEVICE=cuda
-      - ML_ACTIVITY_FPS=10
-      - ML_START_THRESHOLD=0.03
-      - ML_CONTINUE_THRESHOLD=0.015
-      - ML_PAUSE_SECONDS=3.0
-      - ML_SMOOTH_SECONDS=0.5
-      - ML_MIN_CORE_SECONDS=2.5
-      - ML_SPLIT_SEARCH_SECONDS=12.0
-      - ML_AUDIO_ENABLED=true
-      - ML_AUDIO_HIT_RATIO=1.8
-      - ML_AUDIO_MIN_RMS=2000
-      - ML_AUDIO_BASELINE_SECONDS=15.0
-      - ML_AUDIO_MOTION_GATE=0.01
-      - PRE_ROLL_SECONDS=2.0
-      - POST_ROLL_SECONDS=2.0
-      - MIN_CLIP_SECONDS=5
-      - MAX_CLIP_SECONDS=60
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    volumes:
-      - ../padel-ai-worker:/app
-    depends_on:
-      core-api:
-        condition: service_healthy
-      minio:
-        condition: service_started
-      kafka:
-        condition: service_started
-
-  # База данных PostgreSQL
   postgres-db:
     image: postgres:15-alpine
-    ports:
-      - "5432:5432" # Пробрасываем наружу, чтобы вы могли подключиться через DataGrip/DBeaver
     environment:
-      - POSTGRES_USER=padel_user
-      - POSTGRES_PASSWORD=padel_password
-      - POSTGRES_DB=padel_db
+      POSTGRES_USER: ${DB_USER:-padel_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      POSTGRES_DB: ${DB_NAME:-padel_db}
     volumes:
-      # Сохраняем данные БД на жестком диске (в WSL2), чтобы они не удалились при остановке
       - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
-      # Проверяем, запустилась ли БД, прежде чем стартовать Go-сервис
-      test: ["CMD-SHELL", "pg_isready -U padel_user -d padel_db"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
       timeout: 5s
-      retries: 5
-
-  minio:
-    image: minio/minio:latest
-    container_name: padel_minio
-    ports:
-      - "9000:9000" # Порт для API (именно сюда будет стучаться ваш Go код)
-      - "9001:9001" # Порт для удобной веб-панели управления (Консоль)
-    environment:
-      - MINIO_ROOT_USER=minioadmin      # Аналог AWS_ACCESS_KEY_ID
-      - MINIO_ROOT_PASSWORD=minioadmin123 # Аналог AWS_SECRET_ACCESS_KEY
-      # CORS для прямого воспроизведения/захвата кадров из браузера (canvas)
-      - MINIO_API_CORS_ALLOW_ORIGIN=http://localhost:5173,http://127.0.0.1:5173
-    volumes:
-      - minio_data:/data # Чтобы файлы не пропадали при перезапуске
-    command: server /data --console-address ":9001"
-
-    # ... опционально: можно добавить сервис mc (MinIO Client),
-    # чтобы бакет создавался автоматически при старте
-  minio-init:
-    image: minio/mc
-    container_name: padel_minio_init
-    depends_on:
-      - minio
-    # Скрипт будет крутиться в цикле, пока mc alias set не выполнится успешно
-    entrypoint: >
-      /bin/sh -c "
-      echo 'Waiting for MinIO server to accept connections...';
-      until /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin123 2>/dev/null; do
-        echo 'MinIO is not ready yet, retrying in 1 second...';
-        sleep 1;
-      done;
-      echo 'MinIO is up and running! Creating bucket...';
-      /usr/bin/mc mb myminio/padel-video-bucket || true;
-      /usr/bin/mc anonymous set public myminio/padel-video-bucket || true;
-      /usr/bin/mc mb myminio/padel-coach-docs || true;
-      echo 'Bucket initialization completed successfully!';
-      exit 0;
-      "
+      retries: 10
+      start_period: 20s
+    logging: *default-logging
 
   kafka:
     image: apache/kafka:3.7.1
-    container_name: padel_kafka
-    ports:
-      - "9092:9092"
     environment:
-      - KAFKA_NODE_ID=1
-      - KAFKA_PROCESS_ROLES=broker,controller
-      - KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
-      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
-      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
-      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
-      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
-      - KAFKA_LOG_DIRS=/var/lib/kafka/data
-      - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     volumes:
-      - kafka_data:/var/lib/kafka/data
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    logging: *default-logging
 
-  kafka-ui:
-    image: provectuslabs/kafka-ui:latest
-    container_name: padel_kafka_ui
-    ports:
-      - "8085:8080"
+  minio:
+    image: minio/minio:${MINIO_IMAGE_TAG:-latest}
+    command: server /data --console-address ":9001"
     environment:
-      - KAFKA_CLUSTERS_0_NAME=local
-      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092 # Внутри Docker сети используем 9094
-    depends_on:
-      - kafka
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_CORS_ALLOW_ORIGIN:-http://localhost:5173}
+      MINIO_BROWSER_REDIRECT_URL: ${MINIO_CONSOLE_URL:-}
+    volumes:
+      - minio-data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    logging: *default-logging
+
+  api-gateway:
+    image: ${IMAGE_REGISTRY:-padel}/${API_GATEWAY_IMAGE_NAME:-padel-api-gateway}:${IMAGE_TAG:-latest}
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      CORE_API_URL: ${CORE_API_URL:-http://core-api:8080}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      GATEWAY_ADDR: ${GATEWAY_ADDR:-:8000}
+      GIN_MODE: ${GIN_MODE:-release}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health/ready >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    logging: *default-logging
+
+  core-api:
+    image: ${IMAGE_REGISTRY:-padel}/${CORE_IMAGE_NAME:-padel-core-service}:${IMAGE_TAG:-latest}
+    environment:
+      DB_HOST: postgres-db
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-padel_user}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      DB_NAME: ${DB_NAME:-padel_db}
+      DB_AUTO_MIGRATE: ${DB_AUTO_MIGRATE:-true}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      KAFKA_BROKER: kafka:9092
+      MINIO_INTERNAL_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_BUCKET: ${MINIO_BUCKET:-padel-video-bucket}
+      COACH_DOCS_BUCKET: ${COACH_DOCS_BUCKET:-padel-coach-docs}
+      COACH_DOCS_MAX_FILES: ${COACH_DOCS_MAX_FILES:-5}
+      COACH_DOCS_MAX_BYTES: ${COACH_DOCS_MAX_BYTES:-10485760}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5173}
+      EMAIL_MODE: ${EMAIL_MODE:-log}
+      EMAIL_WORKER_ENABLED: ${EMAIL_WORKER_ENABLED:-true}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      INVITE_TTL_HOURS: ${INVITE_TTL_HOURS:-48}
+      CONSENT_VERSION: ${CONSENT_VERSION:-2026-11-01}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      YOOKASSA_SHOP_ID: ${YOOKASSA_SHOP_ID:-}
+      YOOKASSA_SECRET_KEY: ${YOOKASSA_SECRET_KEY:-}
+      GIN_MODE: ${GIN_MODE:-release}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health/ready >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+
+  ai-worker:
+    image: ${IMAGE_REGISTRY:-padel}/${AI_IMAGE_NAME:-padel-ai-worker}:${IMAGE_TAG:-latest}
+    environment:
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-video-processing}
+      KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-ai-worker}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_BUCKET: ${MINIO_BUCKET:-padel-video-bucket}
+      DATABASE_URL: postgresql://${DB_USER:-padel_user}:${DB_PASSWORD:?DB_PASSWORD is required}@postgres-db:5432/${DB_NAME:-padel_db}
+      USE_ML_SEGMENTATION: ${AI_USE_ML:-true}
+      ML_DEVICE: ${AI_ML_DEVICE:-}
+      PRE_ROLL_SECONDS: ${AI_PRE_ROLL_SECONDS:-2.0}
+      POST_ROLL_SECONDS: ${AI_POST_ROLL_SECONDS:-2.0}
+      MIN_CLIP_SECONDS: ${AI_MIN_CLIP_SECONDS:-5}
+      MAX_CLIP_SECONDS: ${AI_MAX_CLIP_SECONDS:-60}
+      ML_AUDIO_ENABLED: ${AI_ML_AUDIO_ENABLED:-true}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging: *default-logging
+
+  frontend:
+    image: ${IMAGE_REGISTRY:-padel}/${FRONTEND_IMAGE_NAME:-padel-frontend}:${IMAGE_TAG:-latest}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+networks:
+  backend:
 
 volumes:
-  # Объявляем именованный том для персистентности данных Postgres
   postgres-data:
-  minio_data:
-  kafka_data:
+  kafka-data:
+  minio-data:

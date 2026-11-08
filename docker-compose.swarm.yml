@@ -1,0 +1,259 @@
+services:
+  traefik:
+    image: traefik:v3.3
+    command:
+      - --log.level=INFO
+      - --accesslog=true
+      - --api=false
+      - --ping=true
+      - --providers.swarm=true
+      - --providers.swarm.endpoint=unix:///var/run/docker.sock
+      - --providers.swarm.exposedByDefault=false
+      - --providers.swarm.network=${STACK_NAME}_traefik-public
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web.http.redirections.entrypoint.permanent=true
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?ACME_EMAIL is required}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-acme:/letsencrypt
+    networks:
+      - traefik-public
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 30s
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+
+  postgres-db:
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 30s
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  kafka:
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 30s
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  minio:
+    networks:
+      - backend
+      - traefik-public
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 30s
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=${STACK_NAME}_traefik-public"
+        - "traefik.http.routers.${STACK_NAME}-s3.rule=Host(`${S3_DOMAIN:?S3_DOMAIN is required}`)"
+        - "traefik.http.routers.${STACK_NAME}-s3.entrypoints=websecure"
+        - "traefik.http.routers.${STACK_NAME}-s3.tls.certresolver=letsencrypt"
+        - "traefik.http.routers.${STACK_NAME}-s3.service=${STACK_NAME}-s3"
+        - "traefik.http.services.${STACK_NAME}-s3.loadbalancer.server.port=9000"
+        - "traefik.http.services.${STACK_NAME}-s3.loadbalancer.healthcheck.path=/minio/health/live"
+        - "traefik.http.services.${STACK_NAME}-s3.loadbalancer.healthcheck.interval=10s"
+        - "traefik.http.services.${STACK_NAME}-s3.loadbalancer.healthcheck.timeout=5s"
+
+  api-gateway:
+    networks:
+      - backend
+      - traefik-public
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-2}
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+        monitor: 30s
+      rollback_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=${STACK_NAME}_traefik-public"
+        - "traefik.http.routers.${STACK_NAME}-api.rule=Host(`${DOMAIN:?DOMAIN is required}`) && (PathPrefix(`/api`) || PathPrefix(`/health`))"
+        - "traefik.http.routers.${STACK_NAME}-api.entrypoints=websecure"
+        - "traefik.http.routers.${STACK_NAME}-api.tls.certresolver=letsencrypt"
+        - "traefik.http.routers.${STACK_NAME}-api.priority=100"
+        - "traefik.http.routers.${STACK_NAME}-api.service=${STACK_NAME}-api"
+        - "traefik.http.services.${STACK_NAME}-api.loadbalancer.server.port=8000"
+        - "traefik.http.services.${STACK_NAME}-api.loadbalancer.healthcheck.path=/health"
+        - "traefik.http.services.${STACK_NAME}-api.loadbalancer.healthcheck.interval=10s"
+        - "traefik.http.services.${STACK_NAME}-api.loadbalancer.healthcheck.timeout=5s"
+
+  core-api:
+    deploy:
+      replicas: ${CORE_REPLICAS:-2}
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+        monitor: 30s
+      rollback_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  ai-worker:
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 60s
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4G
+
+  frontend:
+    networks:
+      - traefik-public
+    deploy:
+      replicas: ${FRONTEND_REPLICAS:-1}
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+        monitor: 30s
+      rollback_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=${STACK_NAME}_traefik-public"
+        - "traefik.http.routers.${STACK_NAME}-web.rule=Host(`${DOMAIN:?DOMAIN is required}`)"
+        - "traefik.http.routers.${STACK_NAME}-web.entrypoints=websecure"
+        - "traefik.http.routers.${STACK_NAME}-web.tls.certresolver=letsencrypt"
+        - "traefik.http.routers.${STACK_NAME}-web.priority=1"
+        - "traefik.http.routers.${STACK_NAME}-web.service=${STACK_NAME}-web"
+        - "traefik.http.services.${STACK_NAME}-web.loadbalancer.server.port=80"
+        - "traefik.http.services.${STACK_NAME}-web.loadbalancer.healthcheck.path=/healthz"
+        - "traefik.http.services.${STACK_NAME}-web.loadbalancer.healthcheck.interval=10s"
+        - "traefik.http.services.${STACK_NAME}-web.loadbalancer.healthcheck.timeout=5s"
+
+networks:
+  backend:
+    driver: overlay
+    attachable: true
+  traefik-public:
+    driver: overlay
+    attachable: true
+
+volumes:
+  traefik-acme:

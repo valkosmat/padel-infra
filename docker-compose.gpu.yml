@@ -1,0 +1,14 @@
+services:
+  ai-worker:
+    environment:
+      USE_ML_SEGMENTATION: "true"
+      ML_DEVICE: ${AI_ML_DEVICE:-cuda}
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          generic_resources:
+            - discrete_resource_spec:
+                kind: nvidia-gpu
+                value: 1

@@ -1,2 +1,8 @@
 .idea
 .env
+.env.*
+!.env.example
+envs/*.env
+!envs/*.env.example
+acme/
+backups/
