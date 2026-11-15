@@ -119,6 +119,7 @@ services:
     restart: "no"
     environment:
       KAFKA_TOPIC: ${KAFKA_TOPIC:-video-processing}
+      KAFKA_DLQ_TOPIC: ${KAFKA_DLQ_TOPIC:-video-processing-dlq}
       KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-3}
     entrypoint: >
       /bin/sh -c "
@@ -127,7 +128,8 @@ services:
         sleep 2;
       done;
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic \"$$KAFKA_TOPIC\" --partitions \"$$KAFKA_PARTITIONS\" --replication-factor 1;
-      echo 'kafka topic ready';
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic \"$$KAFKA_DLQ_TOPIC\" --partitions \"$$KAFKA_PARTITIONS\" --replication-factor 1;
+      echo 'kafka topics ready';
       "
     depends_on:
       kafka:

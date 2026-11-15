@@ -27,7 +27,8 @@ The old Kubernetes/kind/Helm stand has been removed; this compose stack is the o
 | `scripts/build.sh` | Build and optionally push images |
 | `scripts/deploy.sh` | Local up or Swarm deploy + health checks |
 | `scripts/init-minio.sh` | Create buckets in Swarm |
-| `scripts/init-kafka.sh` | Create Kafka topic in Swarm |
+| `scripts/init-kafka.sh` | Create Kafka topic and DLQ topic in Swarm |
+| `scripts/backup.sh` | Back up Postgres, MinIO and ACME storage |
 | `Makefile` | Short commands |
 
 ## Local development
@@ -93,11 +94,23 @@ Edit `envs/prod.env`:
 - `STACK_NAME`
 - `IMAGE_REGISTRY` and `IMAGE_TAG`
 - `DOMAIN`, `S3_DOMAIN`, `ACME_EMAIL`
-- `JWT_SECRET` (long random value)
-- `DB_PASSWORD`
-- `MINIO_ROOT_PASSWORD`
-- `ADMIN_BOOTSTRAP_PASSWORD`
-- SMTP / YooKassa values if used
+- `JWT_SECRET` (32+ random characters)
+- `DB_PASSWORD` (12+ characters)
+- `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` (12+ characters)
+- `MINIO_IMAGE_TAG` (pinned release, not `latest`)
+- `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` (12+ characters)
+- `EMAIL_MODE=smtp` and real `SMTP_*` credentials
+- YooKassa values if payments are enabled
+
+For prod, `scripts/deploy.sh` rejects placeholder domains/registry/secrets, moving image tags, `MINIO_IMAGE_TAG=latest`, the Let's Encrypt staging CA and `EMAIL_MODE=log`. To intentionally launch without email delivery, set `ALLOW_LOG_EMAIL=1`. YooKassa being empty only produces a warning.
+
+Set the env file permissions:
+
+```bash
+chmod 600 envs/prod.env
+```
+
+After the first successful boot, remove `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` from the env file; the admin is already created and the password should not stay in the service environment.
 
 Use URL-safe characters in `DB_USER` / `DB_PASSWORD`: the AI worker receives them inside `DATABASE_URL`. If the password contains reserved characters, URL-encode it or change the password.
 
@@ -132,10 +145,11 @@ BUILD=1 PUSH=0 ./scripts/deploy.sh prod
 
 The deploy script:
 
-1. deploys the stack with `docker stack deploy`
-2. waits for all Swarm services to converge
-3. creates MinIO buckets and the Kafka topic
-4. waits for `https://$DOMAIN/health` and `https://$DOMAIN/`
+1. validates the prod env and optional GPU runtime/label
+2. deploys the stack with `docker stack deploy`
+3. waits for all Swarm services to converge
+4. creates MinIO buckets and the Kafka topic + DLQ topic
+5. waits for `https://$DOMAIN/health` and `https://$DOMAIN/`
 
 ## Scaling
 
@@ -234,31 +248,36 @@ AI_ML_DEVICE=
 
 `AI_USE_ML=true` enables activity/audio-based rally segmentation. With `false`, the worker falls back to basic scene detection and can produce zero clips for long videos.
 
+The AI worker exposes `/health` for liveness and `/health/ready` for database, MinIO, Kafka and consumer-thread readiness. Failed events are published to `KAFKA_DLQ_TOPIC` before being marked `FAILED`.
+
+The AI Dockerfiles download the pinned `yolov8n.pt` model during the build, so the build host needs outbound HTTPS. The model is not copied from the repository working tree.
+
 ## Backups
 
-Minimum viable backups on one VPS:
+Create a timestamped backup of Postgres, both MinIO buckets and the Traefik ACME volume:
 
 ```bash
-docker exec -t $(docker ps -qf name=padel-prod_postgres-db) \
-  pg_dump -U padel_user -d padel_db | gzip > backups/padel-$(date +%F).sql.gz
+make backup ENV=prod
 ```
 
-Also back up:
+Backups are written to `backups/prod/<timestamp>/` and the directory is gitignored. Copy them off the VPS; a backup on the same disk is not a backup.
 
-- `postgres-data` volume
-- `minio-data` volume
-- `envs/prod.env` (store securely, not in git)
-- `traefik-acme` volume (or be ready to reissue certificates)
+Example cron entry:
 
-Copy backups off the VPS. A backup on the same disk is not a backup.
+```cron
+15 3 * * * cd /srv/padel-infra && ./scripts/backup.sh prod >> /var/log/padel-backup.log 2>&1
+```
+
+Also store `envs/prod.env` securely outside git. Kafka data is not included in the script; keep `KAFKA_PARTITIONS`/retention settings in mind and add a Kafka-specific backup if event replay matters.
 
 ## Security checklist
 
 - Use long random `JWT_SECRET`, database and MinIO passwords.
-- Keep `envs/*.env` out of git.
+- Keep `envs/*.env` out of git and use `chmod 600`.
 - Do not expose PostgreSQL, Kafka, MinIO console or Docker socket publicly.
 - Keep only `22`, `80`, `443` open; use SSH keys.
 - Pin image tags in production; avoid `latest`.
+- Remove `ADMIN_BOOTSTRAP_*` from the env file after the first successful deploy.
 - Put the VPS behind provider firewall/security group if available.
 - Monitor disk usage; MinIO video storage grows quickly.
 

@@ -2,7 +2,7 @@ ENV ?= local
 ENV_FILE := envs/$(ENV).env
 COMPOSE := docker compose --env-file $(ENV_FILE) -p padel-$(ENV)
 
-.PHONY: help env up down restart logs ps build build-local deploy init config clean
+.PHONY: help env up down restart logs ps build build-local deploy init config backup clean
 
 help:
 	@echo "make env ENV=local|dev|prod   - copy env example"
@@ -13,6 +13,7 @@ help:
 	@echo "make build-local             - rebuild local images"
 	@echo "make logs ENV=local          - follow local logs"
 	@echo "make config ENV=dev|prod     - render compose config"
+	@echo "make backup ENV=dev|prod     - backup postgres, minio and ACME"
 
 env:
 	@test -f $(ENV_FILE) || cp envs/$(ENV).env.example $(ENV_FILE)
@@ -24,27 +25,30 @@ up: env
 deploy: env
 	./scripts/deploy.sh $(ENV)
 
-down:
-	@if [ "$(ENV)" = "local" ]; then \
+down: env
+	@set -a; . "$(ENV_FILE)"; set +a; \
+	if [ "$(ENV)" = "local" ]; then \
 		$(COMPOSE) -f docker-compose.yml -f docker-compose.local.yml down --remove-orphans; \
 	else \
-		docker stack rm $${STACK_NAME:-padel-$(ENV)}; \
+		docker stack rm "$${STACK_NAME:-padel-$(ENV)}"; \
 	fi
 
 restart: down up
 
-logs:
-	@if [ "$(ENV)" = "local" ]; then \
+logs: env
+	@set -a; . "$(ENV_FILE)"; set +a; \
+	if [ "$(ENV)" = "local" ]; then \
 		$(COMPOSE) -f docker-compose.yml -f docker-compose.local.yml logs -f --tail=200; \
 	else \
-		docker stack services $${STACK_NAME:-padel-$(ENV)}; \
+		docker stack services "$${STACK_NAME:-padel-$(ENV)}"; \
 	fi
 
-ps:
-	@if [ "$(ENV)" = "local" ]; then \
+ps: env
+	@set -a; . "$(ENV_FILE)"; set +a; \
+	if [ "$(ENV)" = "local" ]; then \
 		$(COMPOSE) -f docker-compose.yml -f docker-compose.local.yml ps; \
 	else \
-		docker stack services $${STACK_NAME:-padel-$(ENV)}; \
+		docker stack services "$${STACK_NAME:-padel-$(ENV)}"; \
 	fi
 
 build: env
@@ -56,6 +60,9 @@ build-local: env
 init:
 	./scripts/init-minio.sh $(ENV_FILE)
 	./scripts/init-kafka.sh $(ENV_FILE)
+
+backup: env
+	./scripts/backup.sh $(ENV)
 
 config: env
 	@if [ "$(ENV)" = "local" ]; then \
